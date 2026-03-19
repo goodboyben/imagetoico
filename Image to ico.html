@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ICO Converter</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background-color: #f3f4f6;
+            font-family: system-ui, -apple-system, sans-serif;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <div class="bg-white p-8 rounded-lg shadow-md max-w-md w-full">
+        <h1 class="text-2xl font-semibold text-gray-800 mb-6 text-center">ICO Converter</h1>
+        
+        <div class="space-y-5">
+            <div>
+                <label for="imageInput" class="block text-sm font-medium text-gray-700 mb-1">Select Image</label>
+                <input type="file" id="imageInput" accept="image/*" class="w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 border border-gray-300 rounded-md p-1">
+            </div>
+
+            <div>
+                <label for="sizeSelect" class="block text-sm font-medium text-gray-700 mb-1">Output Size</label>
+                <select id="sizeSelect" class="w-full border border-gray-300 rounded-md p-2 text-sm focus:ring-blue-500 focus:border-blue-500">
+                    <option value="16">16 x 16</option>
+                    <option value="32" selected>32 x 32</option>
+                    <option value="48">48 x 48</option>
+                    <option value="64">64 x 64</option>
+                    <option value="128">128 x 128</option>
+                    <option value="256">256 x 256</option>
+                </select>
+                <p class="text-xs text-gray-500 mt-1">Non-square images will be center-cropped to ensure a 1:1 ratio.</p>
+            </div>
+
+            <div class="pt-2">
+                <button id="convertBtn" class="w-full bg-blue-600 text-white font-medium py-2 px-4 rounded-md hover:bg-blue-700 transition duration-150 ease-in-out disabled:opacity-50 disabled:cursor-not-allowed">
+                    Convert & Download
+                </button>
+            </div>
+
+            <div id="errorMsg" class="hidden text-sm text-red-600 mt-2 text-center"></div>
+        </div>
+    </div>
+
+    <script>
+        document.getElementById('convertBtn').addEventListener('click', async () => {
+            const fileInput = document.getElementById('imageInput');
+            const size = parseInt(document.getElementById('sizeSelect').value, 10);
+            const errorMsg = document.getElementById('errorMsg');
+            const convertBtn = document.getElementById('convertBtn');
+
+            errorMsg.classList.add('hidden');
+
+            if (!fileInput.files || fileInput.files.length === 0) {
+                showError('Please select an image file first.');
+                return;
+            }
+
+            convertBtn.disabled = true;
+            convertBtn.textContent = 'Processing...';
+
+            try {
+                const file = fileInput.files[0];
+                const img = await loadImage(file);
+                
+                // Calculate center crop dimensions
+                const minDim = Math.min(img.width, img.height);
+                const sx = (img.width - minDim) / 2;
+                const sy = (img.height - minDim) / 2;
+
+                // Create an initial canvas to hold the cropped square
+                let currentCanvas = document.createElement('canvas');
+                currentCanvas.width = minDim;
+                currentCanvas.height = minDim;
+                let currentCtx = currentCanvas.getContext('2d');
+                currentCtx.drawImage(img, sx, sy, minDim, minDim, 0, 0, minDim, minDim);
+
+                let currentSize = minDim;
+
+                // Step-down scaling for better quality (halving size until close to target)
+                while (currentSize * 0.5 > size) {
+                    currentSize = Math.floor(currentSize * 0.5);
+                    const nextCanvas = document.createElement('canvas');
+                    nextCanvas.width = currentSize;
+                    nextCanvas.height = currentSize;
+                    const nextCtx = nextCanvas.getContext('2d');
+                    nextCtx.imageSmoothingEnabled = true;
+                    nextCtx.imageSmoothingQuality = 'high';
+                    nextCtx.drawImage(currentCanvas, 0, 0, currentCanvas.width, currentCanvas.height, 0, 0, currentSize, currentSize);
+                    currentCanvas = nextCanvas;
+                }
+
+                // Final scale to exact target size
+                const canvas = document.createElement('canvas');
+                canvas.width = size;
+                canvas.height = size;
+                const ctx = canvas.getContext('2d');
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
+                ctx.drawImage(currentCanvas, 0, 0, currentCanvas.width, currentCanvas.height, 0, 0, size, size);
+
+                // Convert canvas to PNG Blob
+                const pngBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+                
+                // Convert PNG Blob to ICO Blob
+                const icoBlob = await createIcoFromPng(pngBlob, size);
+
+                // Trigger download
+                downloadBlob(icoBlob, 'favicon.ico');
+            } catch (err) {
+                showError('An error occurred during conversion.');
+                console.error(err);
+            } finally {
+                convertBtn.disabled = false;
+                convertBtn.textContent = 'Convert & Download';
+            }
+        });
+
+        function loadImage(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    const img = new Image();
+                    img.onload = () => resolve(img);
+                    img.onerror = reject;
+                    img.src = e.target.result;
+                };
+                reader.onerror = reject;
+                reader.readAsDataURL(file);
+            });
+        }
+
+        async function createIcoFromPng(pngBlob, size) {
+            const pngBuffer = await pngBlob.arrayBuffer();
+            const pngSize = pngBuffer.byteLength;
+            
+            // ICO Header is 6 bytes, Directory entry is 16 bytes. Total 22 bytes.
+            const buffer = new ArrayBuffer(22 + pngSize);
+            const view = new DataView(buffer);
+
+            // 1. ICONDIR Header
+            view.setUint16(0, 0, true);     // Reserved (must be 0)
+            view.setUint16(2, 1, true);     // Image type (1 for ICO)
+            view.setUint16(4, 1, true);     // Number of images
+
+            // 2. ICONDIRENTRY
+            // Width and Height (0 means 256)
+            view.setUint8(6, size === 256 ? 0 : size); 
+            view.setUint8(7, size === 256 ? 0 : size);
+            view.setUint8(8, 0);            // Color count (0 for 32-bit)
+            view.setUint8(9, 0);            // Reserved (must be 0)
+            view.setUint16(10, 1, true);    // Color planes
+            view.setUint16(12, 32, true);   // Bits per pixel
+            view.setUint32(14, pngSize, true); // Size of image data in bytes
+            view.setUint32(18, 22, true);   // Offset of image data from beginning of file
+
+            // 3. Image Data (PNG)
+            const pngArray = new Uint8Array(pngBuffer);
+            const fullArray = new Uint8Array(buffer);
+            fullArray.set(pngArray, 22);
+
+            return new Blob([buffer], { type: 'image/x-icon' });
+        }
+
+        function downloadBlob(blob, filename) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        function showError(msg) {
+            const errorMsg = document.getElementById('errorMsg');
+            errorMsg.textContent = msg;
+            errorMsg.classList.remove('hidden');
+        }
+    </script>
+</body>
+</html>
